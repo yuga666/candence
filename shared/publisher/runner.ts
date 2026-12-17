@@ -94,7 +94,7 @@ export interface RunSummary {
 
 export async function runPublisher(opts: {
   store: PublisherStore;
-  getPublisher: (mock: boolean) => Publisher;
+  getPublisher: (mock: boolean, ownerId: string) => Publisher;
   now?: Date;
   batchSize?: number;
   forceMock?: boolean;
@@ -111,7 +111,7 @@ export async function runPublisher(opts: {
   const outcomes = await Promise.all(
     posts.map(async (post) => {
       const mock = Boolean(opts.forceMock || mockByOwner[post.owner_id ?? '']);
-      const { update, logs } = await publishOne(post, () => opts.getPublisher(mock), { now, mock });
+      const { update, logs } = await publishOne(post, () => opts.getPublisher(mock, post.owner_id ?? ''), { now, mock });
       await store.saveOutcome(post.id, update, logs);
       return update.status;
     }),

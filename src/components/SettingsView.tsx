@@ -4,6 +4,7 @@ import { useApp } from '../lib/store';
 import { resetLocalDemo } from '../lib/repo/localRepo';
 import { supabase } from '../lib/supabase';
 import { Button, Toggle } from './ui';
+import { Connections } from './Connections';
 
 function timezones(current?: string): string[] {
   let all: string[] = [];
@@ -17,6 +18,8 @@ export function SettingsView({ email }: { email?: string }) {
   return (
     <div className="mx-auto max-w-2xl px-4 py-6 md:px-8">
       <h1 className="mb-6 text-lg font-semibold">Settings</h1>
+
+      <Connections />
 
       <section className="card mb-4 p-5">
         <div className="flex items-start gap-4">

@@ -118,6 +118,65 @@ create policy "own settings" on public.settings for all to authenticated
   using (owner_id = auth.uid()) with check (owner_id = auth.uid());
 
 -- ---------------------------------------------------------------------
+-- social_connections: one OAuth connection per user per platform.
+-- Tokens are AES-256-GCM encrypted by the Netlify functions before they get
+-- here (key: TOKEN_ENCRYPTION_KEY, never in the database). On top of that the
+-- browser role can't even select the token columns: only the safe ones are
+-- granted. Inserts and updates come only from the server (service role).
+-- ---------------------------------------------------------------------
+create table if not exists public.social_connections (
+  owner_id           uuid not null references auth.users (id) on delete cascade,
+  platform           text not null check (platform in ('instagram','facebook','linkedin','x','tiktok','youtube')),
+  account_id         text,
+  account_name       text not null default '',
+  access_token_enc   text not null check (access_token_enc like 'v1.%'),
+  refresh_token_enc  text check (refresh_token_enc is null or refresh_token_enc like 'v1.%'),
+  expires_at         timestamptz,
+  refresh_expires_at timestamptz,
+  scopes             text,
+  status             text not null default 'active' check (status in ('active', 'expired')),
+  created_at         timestamptz not null default now(),
+  updated_at         timestamptz not null default now(),
+  primary key (owner_id, platform)
+);
+alter table public.social_connections enable row level security;
+revoke all on public.social_connections from anon, authenticated;
+grant select (owner_id, platform, account_name, expires_at, status, scopes, created_at, updated_at)
+  on public.social_connections to authenticated;
+grant delete on public.social_connections to authenticated;   -- "Disconnect" in Settings
+
+drop policy if exists "read own connections" on public.social_connections;
+create policy "read own connections" on public.social_connections for select to authenticated
+  using (owner_id = auth.uid());
+drop policy if exists "delete own connections" on public.social_connections;
+create policy "delete own connections" on public.social_connections for delete to authenticated
+  using (owner_id = auth.uid());
+
+-- ---------------------------------------------------------------------
+-- oauth_states: short-lived, single-use login attempts (hashed state +
+-- encrypted PKCE verifier). Server-only: RLS on with no policies.
+-- ---------------------------------------------------------------------
+create table if not exists public.oauth_states (
+  state_hash   text primary key check (state_hash ~ '^[0-9a-f]{64}$'),
+  binding_hash text not null check (binding_hash ~ '^[0-9a-f]{64}$'),  -- HttpOnly cookie in the starting browser
+  owner_id     uuid not null references auth.users (id) on delete cascade,
+  platform     text not null,
+  verifier_enc text,
+  expires_at   timestamptz not null,
+  created_at   timestamptz not null default now()
+);
+-- Upgrade path for a table created before binding_hash existed (rows are disposable).
+do $$ begin
+  alter table public.oauth_states add column binding_hash text not null check (binding_hash ~ '^[0-9a-f]{64}$');
+exception when duplicate_column then null; when not_null_violation then
+  delete from public.oauth_states;
+  alter table public.oauth_states add column binding_hash text not null check (binding_hash ~ '^[0-9a-f]{64}$');
+end $$;
+create index if not exists oauth_states_owner_idx on public.oauth_states (owner_id, expires_at);
+alter table public.oauth_states enable row level security;
+revoke all on public.oauth_states from anon, authenticated;
+
+-- ---------------------------------------------------------------------
 -- claim_due_posts: atomically flips due posts to 'publishing' so two
 -- overlapping cron runs can never publish the same post twice.
 -- ---------------------------------------------------------------------

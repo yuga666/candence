@@ -5,7 +5,7 @@
 import type { Config } from '@netlify/functions';
 import type { Post } from '../../shared/types';
 import { publishOne } from '../../shared/publisher/runner';
-import { createPublisher, mockPublisher } from '../../shared/publisher/adapter';
+import { publisherFor } from '../lib/oauth-deps';
 import { SupabaseStore, adminClient, isForceMock } from '../lib/supabase-store';
 
 const json = (status: number, body: unknown) =>
@@ -46,7 +46,7 @@ export default async (req: Request) => {
   const mock = isForceMock() || (await store.mockModeFor([userId]))[userId];
   const { update, logs } = await publishOne(
     claimed as Post,
-    () => (mock ? mockPublisher() : createPublisher(process.env)),
+    () => publisherFor(db, userId, mock),
     { now: new Date(), mock },
   );
   await store.saveOutcome(postId, update, logs);

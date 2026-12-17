@@ -104,6 +104,13 @@ describe('runPublisher', () => {
     expect(used).toEqual([true]);
   });
 
+  it("passes each post's owner to getPublisher so direct publishing uses that user's tokens", async () => {
+    const store = new MemoryStore([post(), post({ id: 'p2', owner_id: 'u2' })]);
+    const owners: string[] = [];
+    await runPublisher({ store, now: NOW, getPublisher: (_mock, ownerId) => { owners.push(ownerId); return mockPublisher(); } });
+    expect(owners.sort()).toEqual(['u1', 'u2']);
+  });
+
   it('records a failure for every platform when the provider throws', async () => {
     const store = new MemoryStore([post()]);
     const boom: Publisher = async () => { throw new Error('socket hang up'); };
