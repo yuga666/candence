@@ -158,12 +158,20 @@ create policy "delete own connections" on public.social_connections for delete t
 -- ---------------------------------------------------------------------
 create table if not exists public.oauth_states (
   state_hash   text primary key check (state_hash ~ '^[0-9a-f]{64}$'),
+  binding_hash text not null check (binding_hash ~ '^[0-9a-f]{64}$'),  -- HttpOnly cookie in the starting browser
   owner_id     uuid not null references auth.users (id) on delete cascade,
   platform     text not null,
   verifier_enc text,
   expires_at   timestamptz not null,
   created_at   timestamptz not null default now()
 );
+-- Upgrade path for a table created before binding_hash existed (rows are disposable).
+do $$ begin
+  alter table public.oauth_states add column binding_hash text not null check (binding_hash ~ '^[0-9a-f]{64}$');
+exception when duplicate_column then null; when not_null_violation then
+  delete from public.oauth_states;
+  alter table public.oauth_states add column binding_hash text not null check (binding_hash ~ '^[0-9a-f]{64}$');
+end $$;
 create index if not exists oauth_states_owner_idx on public.oauth_states (owner_id, expires_at);
 alter table public.oauth_states enable row level security;
 revoke all on public.oauth_states from anon, authenticated;

@@ -3,13 +3,13 @@
 // Returns { url } for the platform's consent screen. The PKCE verifier and
 // state stay in the database; the browser only ever sees the URL.
 import type { Config } from '@netlify/functions';
-import { startConnect } from '../../shared/oauth/flow';
+import { STATE_TTL_MS, startConnect } from '../../shared/oauth/flow';
 import { parsePlatform } from '../../shared/oauth/callback';
 import { adminClient } from '../lib/supabase-store';
-import { oauthDeps, userFrom } from '../lib/oauth-deps';
+import { bindingCookie, oauthDeps, userFrom } from '../lib/oauth-deps';
 
-const json = (status: number, body: unknown) =>
-  new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } });
+const json = (status: number, body: unknown, extra: Record<string, string> = {}) =>
+  new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', ...extra } });
 
 export default async (req: Request) => {
   if (req.method !== 'POST') return json(405, { error: 'Use POST.' });
@@ -19,7 +19,8 @@ export default async (req: Request) => {
   const platform = parsePlatform(((await req.json().catch(() => ({}))) as { platform?: string }).platform);
   if (!platform) return json(400, { error: 'Unknown platform.' });
   try {
-    return json(200, await startConnect(oauthDeps(db), { ownerId: userId, platform }));
+    const { url, binding } = await startConnect(oauthDeps(db), { ownerId: userId, platform });
+    return json(200, { url }, { 'Set-Cookie': bindingCookie(binding, STATE_TTL_MS / 1000) });
   } catch (e) {
     return json(400, { error: (e as Error).message });
   }

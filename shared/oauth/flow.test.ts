@@ -19,6 +19,12 @@ function deps(routes: Parameters<typeof fakeFetch>[0] = [], now = new Date('2026
     saveState: async (r) => { states.set(r.state_hash, r); },
     takeState: async (h) => { const r = states.get(h) ?? null; states.delete(h); return r; },
     saveConnection: async (r) => { conns.set(`${r.owner_id}:${r.platform}`, r); },
+    replaceConnection: async (prev, next) => {
+      const k = `${prev.owner_id}:${prev.platform}`;
+      if (conns.get(k)?.access_token_enc !== prev.access_token_enc) return false;
+      conns.set(k, next);
+      return true;
+    },
     loadConnection: async (o, p) => conns.get(`${o}:${p}`) ?? null,
   };
   return { d, states, conns, calls: f.calls };
@@ -52,13 +58,13 @@ const xRoutes: Parameters<typeof fakeFetch>[0] = [
 describe('finishConnect', () => {
   async function started(routes = xRoutes) {
     const h = deps(routes);
-    const { url } = await startConnect(h.d, { ownerId: 'u1', platform: 'x' });
-    return { ...h, state: new URL(url).searchParams.get('state')! };
+    const { url, binding } = await startConnect(h.d, { ownerId: 'u1', platform: 'x' });
+    return { ...h, state: new URL(url).searchParams.get('state')!, binding };
   }
 
   it('exchanges the code with the verifier and stores only encrypted tokens', async () => {
     const h = await started();
-    const res = await finishConnect(h.d, { platform: 'x', code: 'c0de', state: h.state });
+    const res = await finishConnect(h.d, { platform: 'x', code: 'c0de', state: h.state, binding: h.binding });
     expect(res).toEqual({ ok: true, platform: 'x', accountName: '@yuga' });
     expect(new URLSearchParams(h.calls[0].body!).get('code_verifier')).toMatch(/^[\w-]{43}$/);
     const row = h.conns.get('u1:x')!;
@@ -70,8 +76,16 @@ describe('finishConnect', () => {
 
   it('accepts a state only once', async () => {
     const h = await started();
-    await finishConnect(h.d, { platform: 'x', code: 'c0de', state: h.state });
-    expect(await finishConnect(h.d, { platform: 'x', code: 'c0de', state: h.state })).toMatchObject({ ok: false });
+    await finishConnect(h.d, { platform: 'x', code: 'c0de', state: h.state, binding: h.binding });
+    expect(await finishConnect(h.d, { platform: 'x', code: 'c0de', state: h.state, binding: h.binding })).toMatchObject({ ok: false });
+  });
+
+  it('rejects a callback finished in a different browser than the one that started it', async () => {
+    const h = await started();
+    expect(await finishConnect(h.d, { platform: 'x', code: 'c0de', state: h.state, binding: 'attacker-cookie' })).toMatchObject({ ok: false });
+    expect(await finishConnect(h.d, { platform: 'x', code: 'c0de', state: h.state, binding: null })).toMatchObject({ ok: false });
+    expect(h.calls).toHaveLength(0);
+    expect(h.conns.size).toBe(0);
   });
 
   it('rejects an unknown state without calling the platform', async () => {
@@ -83,23 +97,23 @@ describe('finishConnect', () => {
   it('rejects an expired state', async () => {
     const h = await started();
     h.d.now = () => new Date(Date.parse('2026-12-17T00:00:00Z') + STATE_TTL_MS + 1);
-    expect(await finishConnect(h.d, { platform: 'x', code: 'c', state: h.state })).toMatchObject({ ok: false, message: expect.stringMatching(/expired/i) });
+    expect(await finishConnect(h.d, { platform: 'x', code: 'c', state: h.state, binding: h.binding })).toMatchObject({ ok: false, message: expect.stringMatching(/expired/i) });
   });
 
   it('rejects a state started for another platform', async () => {
     const h = await started();
-    expect(await finishConnect(h.d, { platform: 'tiktok', code: 'c', state: h.state })).toMatchObject({ ok: false });
+    expect(await finishConnect(h.d, { platform: 'tiktok', code: 'c', state: h.state, binding: h.binding })).toMatchObject({ ok: false });
   });
 
   it('reports a denied consent and burns the state', async () => {
     const h = await started();
-    expect(await finishConnect(h.d, { platform: 'x', error: 'access_denied', state: h.state })).toMatchObject({ ok: false, message: expect.stringMatching(/cancel/i) });
+    expect(await finishConnect(h.d, { platform: 'x', error: 'access_denied', state: h.state, binding: h.binding })).toMatchObject({ ok: false, message: expect.stringMatching(/cancel/i) });
     expect(h.states.size).toBe(0);
   });
 
   it('reports a failed token exchange without storing anything', async () => {
     const h = await started([['POST', 'https://api.x.com/2/oauth2/token', { status: 400, json: { error: 'invalid_request', error_description: 'bad code' } }]]);
-    expect(await finishConnect(h.d, { platform: 'x', code: 'c', state: h.state })).toMatchObject({ ok: false, message: expect.stringMatching(/bad code/) });
+    expect(await finishConnect(h.d, { platform: 'x', code: 'c', state: h.state, binding: h.binding })).toMatchObject({ ok: false, message: expect.stringMatching(/bad code/) });
     expect(h.conns.size).toBe(0);
   });
 });
@@ -140,6 +154,49 @@ describe('getAccessToken', () => {
     h.conns.set('u1:x', row({ expires_at: '2026-12-17T00:01:00Z' }));
     await expect(getAccessToken(h.d, 'u1', 'x')).rejects.toThrow(/reconnect/i);
     expect(h.conns.get('u1:x')!.status).toBe('expired');
+  });
+
+  it('keeps the connection active when the platform is only temporarily down', async () => {
+    const h = deps([['POST', 'https://api.x.com/2/oauth2/token', { status: 503, json: { error: 'unavailable' } }]]);
+    h.conns.set('u1:x', row({ expires_at: '2026-12-17T00:01:00Z' }));
+    await expect(getAccessToken(h.d, 'u1', 'x')).rejects.toThrow(/try again|temporar/i);
+    expect(h.conns.get('u1:x')!.status).toBe('active');
+  });
+
+  it('keeps stored scopes when the refresh response omits them', async () => {
+    const h = deps([['POST', 'https://api.x.com/2/oauth2/token', { json: { access_token: 'NEW', expires_in: 7200 } }]]);
+    h.conns.set('u1:x', row({ expires_at: '2026-12-17T00:01:00Z', scopes: 'tweet.write' }));
+    await getAccessToken(h.d, 'u1', 'x');
+    expect(h.conns.get('u1:x')!.scopes).toBe('tweet.write');
+  });
+
+  it('does not resurrect a connection deleted while its refresh was in flight', async () => {
+    const h = deps([['POST', 'https://api.x.com/2/oauth2/token', () => { h.conns.delete('u1:x'); return { json: { access_token: 'NEW', expires_in: 7200 } }; }]]);
+    h.conns.set('u1:x', row({ expires_at: '2026-12-17T00:01:00Z' }));
+    await expect(getAccessToken(h.d, 'u1', 'x')).rejects.toThrow(/Connect X/);
+    expect(h.conns.has('u1:x')).toBe(false);
+  });
+
+  it('uses the newer token when another run refreshed first', async () => {
+    const newer = encryptSecret('OTHER', KEY, 'u1:x');
+    const h = deps([['POST', 'https://api.x.com/2/oauth2/token', () => {
+      h.conns.set('u1:x', { ...h.conns.get('u1:x')!, access_token_enc: newer, expires_at: '2026-12-17T02:00:00Z' });
+      return { json: { access_token: 'NEW', expires_in: 7200 } };
+    }]]);
+    h.conns.set('u1:x', row({ expires_at: '2026-12-17T00:01:00Z' }));
+    expect((await getAccessToken(h.d, 'u1', 'x')).token).toBe('OTHER');
+    expect(h.conns.get('u1:x')!.access_token_enc).toBe(newer);
+  });
+
+  it('uses the other run\'s token when its rotation made our refresh token invalid', async () => {
+    const newer = encryptSecret('OTHER', KEY, 'u1:x');
+    const h = deps([['POST', 'https://api.x.com/2/oauth2/token', () => {
+      h.conns.set('u1:x', { ...h.conns.get('u1:x')!, access_token_enc: newer, expires_at: '2026-12-17T02:00:00Z' });
+      return { status: 400, json: { error: 'invalid_grant' } };
+    }]]);
+    h.conns.set('u1:x', row({ expires_at: '2026-12-17T00:01:00Z' }));
+    expect((await getAccessToken(h.d, 'u1', 'x')).token).toBe('OTHER');
+    expect(h.conns.get('u1:x')!.status).toBe('active');
   });
 
   it('asks to connect when there is no connection', async () => {

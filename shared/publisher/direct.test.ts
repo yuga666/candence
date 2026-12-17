@@ -66,6 +66,11 @@ describe('direct publisher: Facebook Page', () => {
     expect((await publish(job(['facebook'], [VID])))[0].ok).toBe(true);
     expect(form(calls[0].body).get('file_url')).toBe(VID.url);
   });
+  it('refuses several files instead of silently dropping some', async () => {
+    const r = (await pub([]).publish(job(['facebook'], [IMG, IMG])))[0];
+    expect(r.ok).toBe(false);
+    expect(r.error).toMatch(/one/i);
+  });
   it('surfaces the Graph error message', async () => {
     const { publish } = pub([['POST', `${G}/pg1/feed`, { status: 400, json: { error: { message: 'Session expired' } } }]]);
     expect((await publish(job(['facebook'])))[0].error).toMatch(/Session expired/);
@@ -118,6 +123,22 @@ describe('direct publisher: Instagram', () => {
     ]);
     expect((await publish(job(['instagram'], [VID])))[0].error).toMatch(/processing/i);
   });
+  it('gives up within the function time budget if processing drags on', async () => {
+    let polls = 0;
+    const { publish } = pub([
+      ['POST', `${G}/777/media`, { json: { id: 'c5' } }],
+      ['GET', `${G}/c5`, () => { polls++; return { json: { status_code: 'IN_PROGRESS' } }; }],
+    ]);
+    expect((await publish(job(['instagram'], [VID])))[0].error).toMatch(/still processing/i);
+    expect(polls).toBeLessThanOrEqual(6);
+  });
+  it('rejects non-JPEG photos with a clear reason', async () => {
+    const r = (await pub([]).publish(job(['instagram'], [{ url: 'https://cdn.example/a.png', type: 'image' }])))[0];
+    expect(r.error).toMatch(/JPEG/);
+  });
+  it('rejects more than 10 files', async () => {
+    expect((await pub([]).publish(job(['instagram'], Array(11).fill(IMG))))[0].error).toMatch(/10/);
+  });
   it('needs media', async () => {
     expect((await pub([]).publish(job(['instagram'])))[0].error).toMatch(/photo or video/i);
   });
@@ -168,6 +189,23 @@ describe('direct publisher: YouTube', () => {
     expect(meta.snippet).toMatchObject({ title: 'Launch day', description: 'Hello world' });
     expect(meta.status).toMatchObject({ privacyStatus: 'public', selfDeclaredMadeForKids: false });
     expect(calls.find((c) => c.method === 'PUT')!.headers.authorization).toBe('Bearer tok-youtube');
+  });
+});
+
+describe('direct publisher: YouTube media source', () => {
+  it('only downloads from the allowed storage prefix, without following redirects', async () => {
+    const f = fakeFetch([
+      ['GET', 'https://proj.supabase.co/storage/v1/object/public/media/', { text: 'B', headers: { 'content-type': 'video/mp4' } }],
+      ['POST', 'https://www.googleapis.com/upload/youtube/v3/videos', { headers: { location: 'https://upload.example/s' } }],
+      ['PUT', 'https://upload.example/s', { json: { id: 'y' } }],
+    ]);
+    const publish = directPublisher({ getToken: tokens, fetch: f.impl, sleep: async () => {}, allowedMediaPrefix: 'https://proj.supabase.co/storage/v1/object/public/media/' });
+    const bad = await publish(job(['youtube'], [{ url: 'http://169.254.169.254/latest/meta-data', type: 'video' }]));
+    expect(bad[0].error).toMatch(/storage/i);
+    expect(f.calls).toHaveLength(0);
+    const good = await publish(job(['youtube'], [{ url: 'https://proj.supabase.co/storage/v1/object/public/media/u1/v.mp4', type: 'video' }]));
+    expect(good[0].ok).toBe(true);
+    expect(f.calls[0].redirect).toBe('error');
   });
 });
 

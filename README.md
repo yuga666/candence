@@ -91,6 +91,7 @@ Site configuration > Environment variables > Add a variable. Set every one befor
 | `SUPABASE_SERVICE_ROLE_KEY` | Supabase > Project Settings > API > `service_role` key. **Secret: never prefix with VITE_** | Functions | Yes |
 | `SOCIAL_PROVIDER` | `direct` (default: official APIs, your own OAuth apps), `webhook`, `ayrshare`, or `mock` | Functions | No |
 | `TOKEN_ENCRYPTION_KEY` | `openssl rand -base64 32`. Encrypts every OAuth token at rest. **Secret** | Functions | If `direct` |
+| `FACEBOOK_PAGE_ID` | Only if you share several Pages: the one to post to | Functions | No |
 | `APP_URL` | Your site URL, e.g. `https://your-site.netlify.app` (defaults to Netlify's `URL`) | Functions | Recommended |
 | `<P>_CLIENT_ID` / `<P>_CLIENT_SECRET` | One pair per platform you use: `X_`, `LINKEDIN_`, `FACEBOOK_`, `INSTAGRAM_`, `TIKTOK_`, `YOUTUBE_`. See below. **Secrets** | Functions | Per platform |
 | `SOCIAL_API_URL` | Your webhook/API endpoint (e.g. Make.com custom webhook URL) | Functions | If `webhook` |
@@ -115,6 +116,11 @@ Security model:
   columns or write at all (only read its own account names and disconnect). `oauth_states` is server-only.
 - **Refresh**: tokens are refreshed shortly before they expire (Instagram a week early). If a refresh
   fails the connection is marked *expired* and the post fails with "Reconnect it in Settings".
+- **Login-CSRF protection**: the flow only completes in the browser that started it (an HttpOnly,
+  Secure, host-only cookie whose hash is stored with the state).
+- Token refreshes use compare-and-swap updates, so parallel runs or a Disconnect mid-refresh can't
+  overwrite newer tokens or bring a removed account back. Only a 400/401 from the platform marks a
+  connection expired; outages just retry on the next run.
 - Redirects always come back to your own `/settings`, never to a URL from the request.
 
 Create one developer app per platform. Redirect URI for every platform:
@@ -124,10 +130,10 @@ Create one developer app per platform. Redirect URI for every platform:
 |---|---|---|---|
 | X | developer.x.com > Project > App > User authentication: **Web App (confidential)**, Read and write | `tweet.read tweet.write users.read offline.access` | Text posts. Paid API tier needed for posting volume. |
 | LinkedIn | linkedin.com/developers > app > Products: **Share on LinkedIn** + **Sign In with LinkedIn using OpenID Connect** | `openid profile w_member_social` | Text posts to your personal profile. Tokens last 60 days; reconnect when Settings says so. |
-| Facebook | developers.facebook.com > app (Business) > **Facebook Login for Business** | `pages_show_list pages_read_engagement pages_manage_posts` | Posts to the first Page you tick. Uses a non-expiring Page token; your user token isn't kept. |
-| Instagram | Same Meta app > **Instagram API with Instagram Login** (Business/Creator account) | `instagram_business_basic instagram_business_content_publish` | Photo, Reel, or carousel (up to 10). Media must be a public URL (the Supabase `media` bucket is). |
+| Facebook | developers.facebook.com > app (Business) > **Facebook Login for Business** | `pages_show_list pages_read_engagement pages_manage_posts` | Tick one Page (or set `FACEBOOK_PAGE_ID` if you share several). One photo or video per post. Uses a non-expiring Page token; your user token isn't kept. |
+| Instagram | Same Meta app > **Instagram API with Instagram Login** (Business/Creator account) | `instagram_business_basic instagram_business_content_publish` | Photo (JPEG only), Reel, or carousel (up to 10). Media must be a public URL (the Supabase `media` bucket is). |
 | TikTok | developers.tiktok.com > app > Login Kit + **Content Posting API (Direct Post)** | `user.info.basic video.publish` | Verify your Supabase storage URL prefix in the TikTok portal (PULL_FROM_URL). Until TikTok audits the app, posts are private. |
-| YouTube | console.cloud.google.com > enable **YouTube Data API v3** > OAuth client (Web) | `youtube.upload` | Shorts upload. Keep videos small: scheduled functions have ~30 s. |
+| YouTube | console.cloud.google.com > enable **YouTube Data API v3** > OAuth client (Web) | `youtube.upload` | Shorts upload, only from your Supabase `media` bucket. Keep videos small: scheduled functions have ~30 s. |
 
 Meta and TikTok require app review before anyone but the app's own admins/testers can connect.
 For your own accounts, add yourself as a tester and it works straight away.

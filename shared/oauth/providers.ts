@@ -140,6 +140,7 @@ const plusSeconds = (now: Date, s: unknown) =>
 export function parseTokenResponse(raw: unknown, now: Date): TokenSet {
   let b = (raw ?? {}) as Record<string, unknown>;
   if (Array.isArray(b.data) && b.data[0]) b = b.data[0] as Record<string, unknown>; // Instagram
+  else if (b.data && typeof b.data === 'object' && 'access_token' in (b.data as object)) b = b.data as Record<string, unknown>;
   if (typeof b.access_token !== 'string' || !b.access_token) {
     const err = b.error_description ?? b.error_message ?? (b.error as { message?: string })?.message ?? b.error;
     throw new Error(err ? `Token request failed: ${String(err)}` : 'Token request failed: no access token in the response.');

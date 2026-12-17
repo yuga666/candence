@@ -35,6 +35,24 @@ describe('finalizeConnection', () => {
     expect(new URL(f.calls[1].url).searchParams.get('access_token')).toBe('long-user');
   });
 
+  it('Facebook: refuses to guess between several Pages', async () => {
+    const f = fakeFetch([
+      ['GET', `https://graph.facebook.com/${GRAPH_VERSION}/oauth/access_token`, { json: { access_token: 'long-user' } }],
+      ['GET', `https://graph.facebook.com/${GRAPH_VERSION}/me/accounts`, { json: { data: [{ id: 'a', name: 'A', access_token: 't1' }, { id: 'b', name: 'B', access_token: 't2' }] } }],
+    ]);
+    await expect(finalizeConnection('facebook', tok(), creds, f.impl, NOW)).rejects.toThrow(/FACEBOOK_PAGE_ID/);
+  });
+
+  it('Facebook: picks the Page named by FACEBOOK_PAGE_ID', async () => {
+    const f = fakeFetch([
+      ['GET', `https://graph.facebook.com/${GRAPH_VERSION}/oauth/access_token`, { json: { access_token: 'long-user' } }],
+      ['GET', `https://graph.facebook.com/${GRAPH_VERSION}/me/accounts`, { json: { data: [{ id: 'a', name: 'A', access_token: 't1' }, { id: 'b', name: 'B', access_token: 't2' }] } }],
+    ]);
+    const r = await finalizeConnection('facebook', tok(), creds, f.impl, NOW, { facebookPageId: 'b' });
+    expect(r).toMatchObject({ accountId: 'b', accountName: 'B' });
+    expect(r.tokens.accessToken).toBe('t2');
+  });
+
   it('Facebook: explains when no Page was granted', async () => {
     const f = fakeFetch([
       ['GET', `https://graph.facebook.com/${GRAPH_VERSION}/oauth/access_token`, { json: { access_token: 'long-user' } }],

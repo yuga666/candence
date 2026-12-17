@@ -12,10 +12,12 @@ export interface DirectDeps {
   getToken: (platform: Platform) => Promise<{ token: string; accountId: string | null }>;
   fetch: typeof fetch;
   sleep?: (ms: number) => Promise<void>;
+  /** Server-side downloads (YouTube) only from here, e.g. your Supabase public media bucket. */
+  allowedMediaPrefix?: string;
 }
 
 type Media = PublishJob['media'][number];
-interface Ctx { f: typeof fetch; token: string; accountId: string | null; caption: string; title: string; media: Media[]; sleep: (ms: number) => Promise<void> }
+interface Ctx { mediaPrefix?: string; f: typeof fetch; token: string; accountId: string | null; caption: string; title: string; media: Media[]; sleep: (ms: number) => Promise<void> }
 type Ok = { id: string; url: string | null };
 
 async function call(f: typeof fetch, url: string, init: RequestInit = {}): Promise<{ res: Response; body: unknown }> {
@@ -58,6 +60,7 @@ const PUBLISHERS: Record<Platform, (c: Ctx) => Promise<Ok>> = {
 
   async facebook(c) {
     const G = `https://graph.facebook.com/${GRAPH_VERSION}/${c.accountId}`;
+    if (c.media.length > 1) throw new Error('Facebook posts take one photo or video here. Keep one file, or make a separate post.');
     const first = c.media[0];
     const [path, fields] = !first
       ? ['feed', { message: c.caption }]
@@ -72,11 +75,15 @@ const PUBLISHERS: Record<Platform, (c: Ctx) => Promise<Ok>> = {
 
   async instagram(c) {
     if (!c.media.length) throw new Error('Instagram needs a photo or video.');
+    if (c.media.length > 10) throw new Error('Instagram carousels take at most 10 files.');
+    const notJpeg = c.media.find((m) => m.type === 'image' && !/\.jpe?g$/i.test(new URL(m.url).pathname));
+    if (notJpeg) throw new Error(`Instagram only accepts JPEG photos. Convert ${notJpeg.url.split('/').pop()} to .jpg and re-upload.`);
     const G = `https://graph.instagram.com/${GRAPH_VERSION}`;
     const container = async (fields: Record<string, string>) =>
       ((await call(c.f, `${G}/${c.accountId}/media`, formInit({ ...fields, access_token: c.token }))).body as { id: string }).id;
     const waitReady = async (id: string) => {
-      for (let i = 0; i < 20; i++) {
+      // ~9 s at most: scheduled functions get 30 s in total, and the outcome must be saved.
+      for (let i = 0; i < 6; i++) {
         const u = new URL(`${G}/${id}`);
         u.search = new URLSearchParams({ fields: 'status_code', access_token: c.token }).toString();
         const s = ((await call(c.f, u.toString())).body as { status_code?: string }).status_code;
@@ -84,7 +91,7 @@ const PUBLISHERS: Record<Platform, (c: Ctx) => Promise<Ok>> = {
         if (s === 'ERROR' || s === 'EXPIRED') throw new Error('Instagram processing failed for this file. Check its format and size.');
         await c.sleep(1500);
       }
-      throw new Error('Instagram is still processing the video. Retry in a few minutes.');
+      throw new Error('Instagram is still processing the file. Nothing was posted; retry in a few minutes.');
     };
     const item = (m: Media, extra: Record<string, string>) =>
       m.type === 'video' ? { media_type: extra.is_carousel_item ? 'VIDEO' : 'REELS', video_url: m.url, ...extra } : { image_url: m.url, ...extra };
@@ -94,7 +101,7 @@ const PUBLISHERS: Record<Platform, (c: Ctx) => Promise<Ok>> = {
       creation = await container(item(c.media[0], { caption: c.caption }));
     } else {
       const children: string[] = [];
-      for (const m of c.media.slice(0, 10)) children.push(await container(item(m, { is_carousel_item: 'true' })));
+      for (const m of c.media) children.push(await container(item(m, { is_carousel_item: 'true' })));
       for (const id of children) await waitReady(id);
       creation = await container({ media_type: 'CAROUSEL', children: children.join(','), caption: c.caption });
     }
@@ -134,8 +141,10 @@ const PUBLISHERS: Record<Platform, (c: Ctx) => Promise<Ok>> = {
   async youtube(c) {
     const video = c.media.find((m) => m.type === 'video');
     if (!video) throw new Error('YouTube Shorts needs a video.');
-    if (!video.url.startsWith('https://')) throw new Error('The video must be an https URL.');
-    const file = await c.f(video.url, { signal: AbortSignal.timeout(TIMEOUT_MS) });
+    if (!video.url.startsWith('https://') || (c.mediaPrefix && !video.url.startsWith(c.mediaPrefix))) {
+      throw new Error('YouTube videos must come from your Cadence media storage. Re-upload the video in the post.');
+    }
+    const file = await c.f(video.url, { redirect: 'error', signal: AbortSignal.timeout(TIMEOUT_MS) });
     if (!file.ok) throw new Error(`Couldn't download the video (${file.status}).`);
     const bytes = await file.arrayBuffer();
     const type = file.headers.get('content-type') ?? 'video/mp4';
@@ -158,7 +167,7 @@ export function directPublisher(d: DirectDeps): Publisher {
       try {
         const { token, accountId } = await d.getToken(platform);
         const out = await PUBLISHERS[platform]({
-          f: d.fetch, token, accountId, caption: job.captions[platform] ?? '', title: job.title, media: job.media, sleep,
+          mediaPrefix: d.allowedMediaPrefix, f: d.fetch, token, accountId, caption: job.captions[platform] ?? '', title: job.title, media: job.media, sleep,
         });
         return { platform, ok: true, url: out.url, externalId: out.id, error: null };
       } catch (e) {

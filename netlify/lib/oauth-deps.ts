@@ -37,6 +37,16 @@ export function oauthDeps(db: SupabaseClient): OAuthDeps {
       const { error } = await db.from('social_connections').upsert({ ...row, updated_at: new Date().toISOString() }, { onConflict: 'owner_id,platform' });
       if (error) throw new Error(`save connection: ${error.message}`);
     },
+    async replaceConnection(prev: ConnectionRow, next: ConnectionRow) {
+      // Conditional update (never an upsert), so a refresh can't resurrect a disconnected account
+      // or overwrite tokens another run just stored.
+      const { data, error } = await db.from('social_connections')
+        .update({ ...next, updated_at: new Date().toISOString() })
+        .eq('owner_id', prev.owner_id).eq('platform', prev.platform).eq('access_token_enc', prev.access_token_enc)
+        .select('platform');
+      if (error) throw new Error(`update connection: ${error.message}`);
+      return (data?.length ?? 0) > 0;
+    },
     async loadConnection(ownerId: string, platform: Platform) {
       const { data, error } = await db.from('social_connections').select('*').eq('owner_id', ownerId).eq('platform', platform).maybeSingle();
       if (error) throw new Error(`load connection: ${error.message}`);
@@ -52,7 +62,8 @@ export function publisherFor(db: SupabaseClient, ownerId: string, mock: boolean)
     env: process.env,
     direct: () => {
       const deps = oauthDeps(db);
-      return directPublisher({ getToken: (p) => getAccessToken(deps, ownerId, p), fetch });
+      const media = process.env.SUPABASE_URL ? `${process.env.SUPABASE_URL.replace(/\/$/, '')}/storage/v1/object/public/media/` : undefined;
+      return directPublisher({ getToken: (p) => getAccessToken(deps, ownerId, p), fetch, allowedMediaPrefix: media });
     },
   });
 }
@@ -63,4 +74,18 @@ export async function userFrom(req: Request, db: SupabaseClient): Promise<string
   if (!token) return null;
   const { data, error } = await db.auth.getUser(token);
   return error || !data.user ? null : data.user.id;
+}
+
+export const BINDING_COOKIE = '__Host-cadence_oauth';
+
+/** HttpOnly, Secure, host-only cookie that ties a consent flow to the browser that started it. */
+export const bindingCookie = (value: string, maxAgeSeconds: number) =>
+  `${BINDING_COOKIE}=${value}; Path=/; Max-Age=${maxAgeSeconds}; HttpOnly; Secure; SameSite=Lax`;
+
+export function readCookie(req: Request, name: string): string | null {
+  for (const part of (req.headers.get('cookie') ?? '').split(';')) {
+    const [k, ...v] = part.trim().split('=');
+    if (k === name) return v.join('=') || null;
+  }
+  return null;
 }

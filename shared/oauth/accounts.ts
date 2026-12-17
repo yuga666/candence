@@ -10,6 +10,7 @@ type Get = <T = Record<string, unknown>>(url: string, init?: RequestInit) => Pro
 
 export async function finalizeConnection(
   platform: Platform, tokens: TokenSet, creds: ClientCredentials, f: typeof fetch, now: Date,
+  opts: { facebookPageId?: string } = {},
 ): Promise<FinalizedConnection> {
   const get: Get = (url, init) => getJson(f, url, init);
   switch (platform) {
@@ -30,8 +31,15 @@ export async function finalizeConnection(
       const pages = new URL(`https://graph.facebook.com/${GRAPH_VERSION}/me/accounts`);
       pages.search = new URLSearchParams({ fields: 'id,name,access_token', access_token: long.access_token }).toString();
       const { data } = await get<{ data: Array<{ id: string; name: string; access_token: string }> }>(pages.toString());
-      const page = data?.[0];
-      if (!page) throw new Error('No Facebook Page was shared. Reconnect and tick the Page you want Cadence to post to.');
+      const list = data ?? [];
+      // Meta's list order isn't the order you ticked, so never guess between Pages.
+      const page = opts.facebookPageId ? list.find((p) => p.id === opts.facebookPageId) : list.length === 1 ? list[0] : undefined;
+      if (!list.length) throw new Error('No Facebook Page was shared. Reconnect and tick the Page you want Cadence to post to.');
+      if (!page) {
+        throw new Error(opts.facebookPageId
+          ? `Page ${opts.facebookPageId} (FACEBOOK_PAGE_ID) wasn't shared. Reconnect and tick it.`
+          : `You shared ${list.length} Pages. Tick only one, or set FACEBOOK_PAGE_ID in Netlify to one of: ${list.map((p) => `${p.name} (${p.id})`).join(', ')}.`);
+      }
       return { tokens: { ...tokens, accessToken: page.access_token, refreshToken: null, expiresAt: null }, accountId: page.id, accountName: page.name };
     }
     case 'instagram': {

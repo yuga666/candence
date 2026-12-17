@@ -102,6 +102,9 @@ describe('parseTokenResponse', () => {
   it('unwraps Instagram data[] responses and keeps user_id', () => {
     expect(parseTokenResponse({ data: [{ access_token: 'a', user_id: 42 }] }, NOW)).toMatchObject({ accessToken: 'a', expiresAt: null, accountId: '42' });
   });
+  it('unwraps an object-valued data envelope', () => {
+    expect(parseTokenResponse({ data: { access_token: 'a', open_id: 'oid' } }, NOW)).toMatchObject({ accessToken: 'a', accountId: 'oid' });
+  });
   it('keeps the TikTok open_id', () => {
     expect(parseTokenResponse({ access_token: 'a', open_id: 'oid', expires_in: 86400 }, NOW).accountId).toBe('oid');
   });
