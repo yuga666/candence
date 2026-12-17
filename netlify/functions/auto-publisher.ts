@@ -5,7 +5,7 @@
 
 import type { Config } from '@netlify/functions';
 import { runPublisher } from '../../shared/publisher/runner';
-import { createPublisher, mockPublisher } from '../../shared/publisher/adapter';
+import { publisherFor } from '../lib/oauth-deps';
 import { SupabaseStore, adminClient, isForceMock } from '../lib/supabase-store';
 
 export default async (req: Request) => {
@@ -18,10 +18,11 @@ export default async (req: Request) => {
   }
 
   try {
+    const db = adminClient();
     const summary = await runPublisher({
-      store: new SupabaseStore(adminClient()),
+      store: new SupabaseStore(db),
       forceMock: isForceMock(),
-      getPublisher: (mock) => (mock ? mockPublisher() : createPublisher(process.env)),
+      getPublisher: (mock, ownerId) => publisherFor(db, ownerId, mock),
     });
     console.log(JSON.stringify({ msg: 'auto-publisher done', ms: Date.now() - startedAt, nextRun, ...summary }));
   } catch (e) {
